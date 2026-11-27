@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>ひかりであそぶ（試作）</title>
+<style>
+  :root { --bg:#0d0f12; --panel:rgba(20,23,28,.86); --line:rgba(255,255,255,.14); --text:#f2f0ea; --sub:#9aa0a8; --accent:#ffd66b; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font-family:"Hiragino Sans","Hiragino Kaku Gothic ProN",system-ui,sans-serif; overflow:hidden; overscroll-behavior:none; }
+  #stage { position:fixed; inset:0; touch-action:none; }
+  #stage canvas { display:block; width:100%; height:100%; }
+  header { position:fixed; left:16px; top:calc(12px + env(safe-area-inset-top)); z-index:3; pointer-events:none; text-shadow:0 1px 6px rgba(0,0,0,.75), 0 0 2px rgba(0,0,0,.6); }
+  header h1 { margin:0; font-size:17px; font-weight:600; letter-spacing:.18em; }
+  header p { margin:4px 0 0; font-size:11px; color:#e6e3dc; letter-spacing:.06em; }
+  #map { position:fixed; right:14px; top:calc(12px + env(safe-area-inset-top)); width:124px; height:124px; z-index:3; border-radius:14px; background:var(--panel); border:1px solid var(--line); touch-action:none; }
+  #hint { position:fixed; left:50%; top:46%; transform:translate(-50%,-50%); z-index:2; font-size:13px; letter-spacing:.14em; color:rgba(255,255,255,.75); background:rgba(0,0,0,.35); padding:8px 14px; border-radius:999px; pointer-events:none; transition:opacity .5s; white-space:nowrap; }
+  #panel { position:fixed; left:0; right:0; bottom:0; z-index:3; background:var(--panel); border-top:1px solid var(--line); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); padding:10px 16px calc(12px + env(safe-area-inset-bottom)); }
+  .row { display:flex; align-items:center; gap:10px; margin:8px 0; max-width:560px; margin-left:auto; margin-right:auto; }
+  .row label { flex:0 0 56px; font-size:12px; color:var(--sub); letter-spacing:.08em; }
+  .ends { display:flex; justify-content:space-between; font-size:10px; color:var(--sub); margin-top:2px; }
+  .grow { flex:1; min-width:0; }
+  input[type=range] { width:100%; accent-color:var(--accent); height:28px; margin:0; }
+  .tabs, .chips { display:flex; gap:6px; flex-wrap:wrap; }
+  button { font:inherit; color:var(--text); background:transparent; border:1px solid var(--line); border-radius:999px; padding:7px 13px; font-size:12px; letter-spacing:.06em; cursor:pointer; }
+  button.on { background:var(--text); color:#111; border-color:var(--text); }
+  .sw { width:30px; height:30px; padding:0; border-radius:50%; border:2px solid transparent; }
+  .sw.on { border-color:#fff; box-shadow:0 0 0 2px rgba(0,0,0,.6) inset; background-clip:padding-box; }
+  @media (min-width:800px) { #map { width:160px; height:160px; } header h1 { font-size:20px; } }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<header>
+  <h1>ひかりであそぶ</h1>
+  <p>試作 ／ 光を動かして、影を見る</p>
+</header>
+<canvas id="map" width="320" height="320" aria-label="上から見た図"></canvas>
+<div id="hint">画面をなぞって、ライトを動かす</div>
+
+<div id="panel">
+  <div class="row">
+    <label>ライト</label>
+    <div class="tabs grow">
+      <button id="tab0" class="on">ライト1</button>
+      <button id="tab1">ライト2</button>
+      <button id="l2toggle">2灯目を足す</button>
+    </div>
+  </div>
+  <div class="row">
+    <label>大きさ</label>
+    <div class="grow">
+      <input id="size" type="range" min="0" max="100" value="12">
+      <div class="ends"><span>小さい＝影くっきり</span><span>大きい＝影やわらか</span></div>
+    </div>
+  </div>
+  <div class="row">
+    <label>強さ</label>
+    <div class="grow"><input id="power" type="range" min="0" max="100" value="70"></div>
+  </div>
+  <div class="row">
+    <label>色</label>
+    <div class="chips grow" id="colors"></div>
+  </div>
+  <div class="row">
+    <label>被写体</label>
+    <div class="tabs grow" id="subjects">
+      <button data-s="bust" class="on">ひと</button>
+      <button data-s="ball">たま</button>
+      <button data-s="still">花びん</button>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function () {
+  if (!window.THREE) { document.getElementById('hint').textContent = '読み込みに失敗しました（ネット接続を確認）'; return; }
+
+  // ---------- scene ----------
+  var stage = document.getElementById('stage');
+  var renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.VSMShadowMap;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  stage.appendChild(renderer.domElement);
+
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0d0f12);
+  var camera = new THREE.PerspectiveCamera(32, 1, 0.1, 50);
+
+  var matRoom = new THREE.MeshStandardMaterial({ color: 0x8d8f93, roughness: 0.95, metalness: 0 });
+  var floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), matRoom);
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+  var wall = new THREE.Mesh(new THREE.PlaneGeometry(30, 14), matRoom);
+  wall.position.set(0, 7, -2.6); wall.receiveShadow = true; scene.add(wall);
+
+  var ambient = new THREE.HemisphereLight(0xffffff, 0x222222, 0.04);
+  scene.add(ambient);
+
+  // ---------- subjects (all original simple shapes) ----------
+  var skin = new THREE.MeshStandardMaterial({ color: 0xd9d4cc, roughness: 0.7 });
+  var subjects = {};
+  function shadowed(m) { m.castShadow = true; m.receiveShadow = true; return m; }
+
+  (function bust() {
+    var g = new THREE.Group();
+    var head = shadowed(new THREE.Mesh(new THREE.SphereGeometry(0.42, 48, 36), skin));
+    head.scale.set(0.9, 1.12, 0.98); head.position.y = 1.78; g.add(head);
+    var nose = shadowed(new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.22, 20), skin));
+    nose.rotation.x = Math.PI / 2 - 0.35; nose.position.set(0, 1.74, 0.4); g.add(nose);
+    var neck = shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.4, 24), skin));
+    neck.position.y = 1.2; g.add(neck);
+    var body = shadowed(new THREE.Mesh(new THREE.SphereGeometry(0.75, 40, 28), skin));
+    body.scale.set(1.25, 0.7, 0.55); body.position.y = 0.5; g.add(body);
+    subjects.bust = g;
+  })();
+  (function ball() {
+    var g = new THREE.Group();
+    var b = shadowed(new THREE.Mesh(new THREE.SphereGeometry(0.8, 64, 48), skin));
+    b.position.y = 1.15; g.add(b);
+    var stand = shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.3, 0.38, 24), skin));
+    stand.position.y = 0.19; g.add(stand);
+    subjects.ball = g;
+  })();
+  (function still() {
+    var g = new THREE.Group();
+    var pts = [[0.001,0],[0.34,0],[0.42,0.25],[0.36,0.6],[0.2,0.95],[0.16,1.2],[0.24,1.38]].map(function (p) { return new THREE.Vector2(p[0], p[1]); });
+    var vase = shadowed(new THREE.Mesh(new THREE.LatheGeometry(pts, 48), new THREE.MeshStandardMaterial({ color: 0xd9d4cc, roughness: 0.45, side: THREE.DoubleSide })));
+    g.add(vase);
+    var stem = shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.0, 8), new THREE.MeshStandardMaterial({ color: 0x6f8f5a, roughness: 0.8 })));
+    stem.position.set(0.03, 1.8, 0); stem.rotation.z = -0.12; g.add(stem);
+    var bloom = shadowed(new THREE.Mesh(new THREE.SphereGeometry(0.22, 24, 18), new THREE.MeshStandardMaterial({ color: 0xd9685f, roughness: 0.8 })));
+    bloom.scale.set(1, 0.55, 1); bloom.position.set(0.1, 2.32, 0); g.add(bloom);
+    var cube = shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), skin));
+    cube.position.set(-0.85, 0.25, 0.35); cube.rotation.y = 0.5; g.add(cube);
+    subjects.still = g;
+  })();
+  var current = null;
+  function setSubject(k) {
+    if (current) scene.remove(current);
+    current = subjects[k]; scene.add(current);
+    [].forEach.call(document.querySelectorAll('#subjects button'), function (b) { b.classList.toggle('on', b.dataset.s === k); });
+  }
+
+  // ---------- lights ----------
+  var R = 4.2, TARGET = new THREE.Vector3(0, 1.25, 0);
+  var COLORS = [['白', 0xffffff], ['電球', 0xffc98a], ['黄', 0xffe45c], ['ピンク', 0xff8fb8], ['紫', 0xa58bff], ['青', 0x7fc4ff]];
+  function makeLight(az, el, color, on) {
+    var L = { az: az, el: el, size: 12, power: 70, color: color, on: on };
+    L.spot = new THREE.SpotLight(color, 1, 30, 1.05, 0.8, 1.2);
+    L.spot.castShadow = true;
+    L.spot.shadow.mapSize.set(1024, 1024);
+    L.spot.shadow.camera.near = 0.5; L.spot.shadow.camera.far = 20;
+    L.spot.shadow.bias = -0.0006; L.spot.shadow.blurSamples = 16;
+    L.spot.target.position.copy(TARGET);
+    scene.add(L.spot); scene.add(L.spot.target);
+    L.bulb = new THREE.Mesh(new THREE.CircleGeometry(1, 40), new THREE.MeshBasicMaterial({ color: color, side: THREE.DoubleSide }));
+    scene.add(L.bulb);
+    return L;
+  }
+  var lights = [makeLight(-48, 32, 0xffffff, true), makeLight(120, 20, 0x7fc4ff, false)];
+  lights[1].power = 35; lights[1].size = 55;
+  var active = 0;
+
+  function apply(L) {
+    var a = L.az * Math.PI / 180, e = L.el * Math.PI / 180;
+    var x = R * Math.cos(e) * Math.sin(a), y = TARGET.y + R * Math.sin(e), z = R * Math.cos(e) * Math.cos(a);
+    L.spot.position.set(x, Math.max(0.25, y), z);
+    L.spot.visible = L.on; L.bulb.visible = L.on;
+    L.spot.color.setHex(L.color); L.bulb.material.color.setHex(L.color);
+    var s = L.size / 100;
+    L.spot.intensity = (L.power / 100) * 2.4;
+    L.spot.shadow.radius = 1 + s * 26;         // big source -> soft edge
+    L.spot.penumbra = 0.6 + s * 0.4;
+    var r = 0.07 + s * 0.55;
+    L.bulb.scale.set(r, r, r);
+    L.bulb.position.copy(L.spot.position);
+    L.bulb.lookAt(TARGET);
+    updateAmbient();
+  }
+  function updateAmbient() {
+    // a bigger source wraps around the subject a little more
+    var w = 0;
+    lights.forEach(function (L) { if (L.on) w += (L.size / 100) * (L.power / 100); });
+    ambient.intensity = 0.035 + Math.min(w, 1.2) * 0.16;
+  }
+
+  // ---------- top view map ----------
+  var map = document.getElementById('map'), mc = map.getContext('2d');
+  function drawMap() {
+    var W = map.width, c = W / 2, rr = W * 0.36;
+    mc.clearRect(0, 0, W, W);
+    mc.strokeStyle = 'rgba(255,255,255,.22)'; mc.lineWidth = 2;
+    mc.beginPath(); mc.arc(c, c, rr, 0, Math.PI * 2); mc.stroke();
+    mc.fillStyle = '#d9d4cc'; mc.beginPath(); mc.arc(c, c, W * 0.06, 0, Math.PI * 2); mc.fill();
+    // camera (bottom)
+    mc.fillStyle = 'rgba(255,255,255,.55)';
+    mc.fillRect(c - 14, W - 34, 28, 18); mc.beginPath(); mc.moveTo(c - 8, W - 34); mc.lineTo(c + 8, W - 34); mc.lineTo(c, W - 46); mc.fill();
+    lights.forEach(function (L, i) {
+      if (!L.on) return;
+      var a = L.az * Math.PI / 180, k = Math.cos(L.el * Math.PI / 180);
+      var x = c + Math.sin(a) * rr * (0.35 + 0.65 * k), y = c + Math.cos(a) * rr * (0.35 + 0.65 * k);
+      var col = '#' + ('000000' + L.color.toString(16)).slice(-6);
+      mc.strokeStyle = col; mc.globalAlpha = 0.5; mc.lineWidth = 3;
+      mc.beginPath(); mc.moveTo(x, y); mc.lineTo(c, c); mc.stroke(); mc.globalAlpha = 1;
+      mc.fillStyle = col; mc.beginPath(); mc.arc(x, y, 9 + L.size * 0.12, 0, Math.PI * 2); mc.fill();
+      if (i === active) { mc.strokeStyle = '#fff'; mc.lineWidth = 3; mc.stroke(); }
+    });
+    mc.fillStyle = 'rgba(255,255,255,.5)'; mc.font = '20px sans-serif'; mc.textAlign = 'left'; mc.fillText('上から', 12, 28);
+  }
+
+  // ---------- UI ----------
+  var $ = function (id) { return document.getElementById(id); };
+  var sizeEl = $('size'), powerEl = $('power'), colorsEl = $('colors');
+  COLORS.forEach(function (c) {
+    var b = document.createElement('button'); b.className = 'sw'; b.title = c[0]; b.setAttribute('aria-label', c[0]);
+    b.style.background = '#' + ('000000' + c[1].toString(16)).slice(-6);
+    b.onclick = function () { lights[active].color = c[1]; refresh(); };
+    b.dataset.c = c[1]; colorsEl.appendChild(b);
+  });
+  function refresh() {
+    lights.forEach(apply);
+    var L = lights[active];
+    sizeEl.value = L.size; powerEl.value = L.power;
+    $('tab0').classList.toggle('on', active === 0);
+    $('tab1').classList.toggle('on', active === 1);
+    $('tab1').style.display = lights[1].on ? '' : 'none';
+    $('l2toggle').textContent = lights[1].on ? '2灯目を消す' : '2灯目を足す';
+    [].forEach.call(colorsEl.children, function (b) { b.classList.toggle('on', Number(b.dataset.c) === L.color); });
+    drawMap();
+  }
+  sizeEl.oninput = function () { lights[active].size = +sizeEl.value; refresh(); };
+  powerEl.oninput = function () { lights[active].power = +powerEl.value; refresh(); };
+  $('tab0').onclick = function () { active = 0; refresh(); };
+  $('tab1').onclick = function () { active = 1; refresh(); };
+  $('l2toggle').onclick = function () { lights[1].on = !lights[1].on; active = lights[1].on ? 1 : 0; refresh(); };
+  [].forEach.call(document.querySelectorAll('#subjects button'), function (b) { b.onclick = function () { setSubject(b.dataset.s); }; });
+
+  // drag on the stage: left/right = around, up/down = height. pinch = size
+  var pts = {}, pinch0 = 0, size0 = 0, hint = $('hint');
+  function hideHint() { hint.style.opacity = 0; setTimeout(function () { hint.style.display = 'none'; }, 600); }
+  var el = renderer.domElement;
+  el.addEventListener('pointerdown', function (e) {
+    try { el.setPointerCapture(e.pointerId); } catch (err) {} pts[e.pointerId] = { x: e.clientX, y: e.clientY };
+    var ids = Object.keys(pts);
+    if (ids.length === 2) { pinch0 = dist(); size0 = lights[active].size; }
+    hideHint();
+  });
+  el.addEventListener('pointermove', function (e) {
+    var p = pts[e.pointerId]; if (!p) return;
+    var ids = Object.keys(pts), L = lights[active];
+    if (ids.length === 1) {
+      L.az += (e.clientX - p.x) * 0.45;
+      L.el = Math.max(-12, Math.min(85, L.el + (p.y - e.clientY) * 0.3));
+    }
+    p.x = e.clientX; p.y = e.clientY;
+    if (ids.length === 2 && pinch0) { L.size = Math.max(0, Math.min(100, size0 + (dist() - pinch0) * 0.25)); }
+    refresh();
+  });
+  function up(e) { delete pts[e.pointerId]; pinch0 = 0; }
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  function dist() { var a = Object.keys(pts).map(function (k) { return pts[k]; }); return Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y); }
+
+  // drag on the map: put the light where you touch
+  function mapMove(e) {
+    var r = map.getBoundingClientRect(), x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2;
+    lights[active].az = Math.atan2(x, y) * 180 / Math.PI; hideHint(); refresh();
+  }
+  var mapDown = false;
+  map.addEventListener('pointerdown', function (e) { mapDown = true; try { map.setPointerCapture(e.pointerId); } catch (err) {} mapMove(e); });
+  map.addEventListener('pointermove', function (e) { if (mapDown) mapMove(e); });
+  map.addEventListener('pointerup', function () { mapDown = false; });
+
+  // ---------- layout / loop ----------
+  function layout() {
+    var w = window.innerWidth, h = window.innerHeight, ph = $('panel').offsetHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    // keep the subject in the free area above the panel
+    var portrait = h > w;
+    camera.fov = portrait ? 40 : 30;
+    var dist = portrait ? 8.6 : 7.4;
+    camera.position.set(0, 1.55, dist);
+    camera.lookAt(0, 1.25, 0);
+    camera.setViewOffset(w, h, 0, ph * 0.5, w, h);
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', layout);
+  setSubject('bust'); layout(); refresh();
+  (function loop() { renderer.render(scene, camera); requestAnimationFrame(loop); })();
+  window.__hikari = { lights: lights, refresh: refresh, setSubject: setSubject };
+})();
+</script>
+</body>
+</html>
